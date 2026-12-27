@@ -111,6 +111,41 @@
 
 #![allow(clippy::needless_doctest_main)]
 
+// Before Cargo 1.93, build scripts did not receive CARGO_CFG_DEBUG_ASSERTIONS.
+// Only probe the Cargo version when the old PROFILE heuristic would say true.
+#[doc(hidden)]
+pub fn legacy_debug_assertions() -> bool {
+    if std::env::var("PROFILE").as_deref() != Ok("debug") {
+        return false;
+    }
+    std::env::var_os("CARGO")
+        .and_then(|cargo| std::process::Command::new(cargo).arg("-V").output().ok())
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+        .map(|version| needs_profile_fallback(&version))
+        .unwrap_or(false)
+}
+
+fn needs_profile_fallback(version: &str) -> bool {
+    let mut parts = version.split_whitespace().nth(1).unwrap_or("").split('.');
+    match (
+        parts.next(),
+        parts.next().and_then(|n| n.parse::<u32>().ok()),
+    ) {
+        (Some("1"), Some(minor)) => minor < 93,
+        _ => false,
+    }
+}
+
+#[test]
+fn cargo_debug_assertions_support() {
+    assert!(needs_profile_fallback("cargo 1.92.0 (abc 2025-12-11)"));
+    assert!(!needs_profile_fallback("cargo 1.93.0"));
+    assert!(!needs_profile_fallback("cargo 1.100.0-nightly"));
+    assert!(!needs_profile_fallback("cargo 2.0.0"));
+    assert!(!needs_profile_fallback("unknown"));
+}
+
 // In the `cfg_aliases!` macro below, all of the rules that start with @parser were derived from
 // the `target_cfg!` macro here:
 //
@@ -177,15 +212,8 @@ macro_rules! cfg_aliases {
     (@cfg_is_set $cfgname:ident) => {
         {
             let cfg_var = stringify!($cfgname).to_uppercase().replace("-", "_");
-            let result = std::env::var(format!("CARGO_CFG_{}", &cfg_var)).is_ok();
-
-            // CARGO_CFG_DEBUG_ASSERTIONS _should_ be set for when debug assertions are enabled,
-            // but as of writing is not: see https://github.com/rust-lang/cargo/issues/5777
-            if !result && cfg_var == "DEBUG_ASSERTIONS" {
-                std::env::var("PROFILE") == Ok("debug".to_owned())
-            } else {
-                result
-            }
+            std::env::var(format!("CARGO_CFG_{}", &cfg_var)).is_ok()
+                || (cfg_var == "DEBUG_ASSERTIONS" && $crate::legacy_debug_assertions())
         }
     };
     // Helper to check for the presense of a feature
